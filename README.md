@@ -1,10 +1,11 @@
 # Underdamped Mirror Langevin Algorithms
 
-This repository contains the numerical experiments comparing the mirror Langevin algorithm (MLA) with the underdamped mirror Langevin algorithm (UMLA). The experiments track intrinsic and Euclidean Wasserstein errors against outer iterations for three settings.
+This repository contains the numerical experiments comparing the mirror Langevin algorithm (MLA) with the underdamped mirror Langevin algorithm (UMLA). The experiments track intrinsic and Euclidean Wasserstein errors against outer iterations for four settings.
 
 - Coupled Gaussian, Beta and binary entropy targets in two dimensions
 - An ill-conditioned Gaussian in 100 dimensions, with the identity and Newton metrics
 - Uniform sampling on a 100-dimensional box with a logarithmic barrier
+- Bayesian logistic regression on the UCI Wisconsin Diagnostic Breast Cancer data, using the first two principal components
 
 ## Reproduce the results
 
@@ -17,7 +18,7 @@ python3 -m pip install -r code/requirements.txt
 sh code/reproduce.sh
 ```
 
-The default run checks the saved experiment data, prints the iteration counts and generates six PDF plots in `figures/`. It works without the manuscript or a LaTeX installation.
+The default run checks the saved experiment data, prints the iteration counts and generates eight PDF plots in `figures/`. It works without the manuscript or a LaTeX installation.
 
 To rerun the simulations and compare them with the saved data, use `sh code/reproduce.sh --rerun`. This takes considerably more CPU time. Set `WORKERS` to control the number of worker processes.
 
