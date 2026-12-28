@@ -6,8 +6,8 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from intrinsic import LEVELS, EPS, EPS_X
-from iteration_curves import CURVES, FAMILIES, ROOT
+from intrinsic import R1_SQ_VALUES, EPS, EPS_X, relative_condition_number
+from iteration_curves import CURVES, FAMILIES, ROOT, read_r1_sq
 
 
 def graph():
@@ -17,7 +17,7 @@ def graph():
     series = defaultdict(list)
     with CURVES.open() as f:
         for row in csv.DictReader(f):
-            key = (row["metric"], int(row["kappa"]), row["target"], row["method"])
+            key = (row["metric"], read_r1_sq(row), row["target"], row["method"])
             series[key].append([float(row[t]) for t in ("iteration", "mean", "min", "max")])
     plt.rcParams.update({
         "font.family": "DejaVu Sans", "font.size": 10.5, "pdf.fonttype": 42,
@@ -37,7 +37,7 @@ def graph():
     }
     handles = [Line2D([], [], lw=1.8, ms=4.5, **style) for style in styles.values()]
     handles.append(Line2D([], [], color="#51585b", ls=(0, (4, 3)), lw=1, label="Tolerance"))
-    def draw(ax, metric, family, k):
+    def draw(ax, metric, family, r1_sq):
         # A common log(1+n) axis retains n=0 and separates early sweeps.
         ax.set_xscale("function", functions=(np.log1p, np.expm1))
         ax.set_xlim(-.075, 1420)
@@ -57,25 +57,27 @@ def graph():
         ax.grid(axis="y", color="#dfe6ea", lw=.65)
         ax.axhline(tol, color="#51585b", ls=(0, (4, 3)), lw=1)
         for method, style in styles.items():
-            n, mean, low, high = np.array(series[metric, k, family, method]).T
+            n, mean, low, high = np.array(series[metric, r1_sq, family, method]).T
             assert low.min() > lim[0] and high.max() < lim[1]
             ax.fill_between(n, low, high, facecolor=style["color"], alpha=.16, linewidth=0)
             ax.plot(n, mean, lw=1.55, ms=3.6, mew=.85, **style)
 
     for metric, symbol in [("intrinsic", r"$\mathcal{W}_{2,G}$"),
                            ("euclidean", r"$\mathcal{W}_2$")]:
-        fig, axes = plt.subplots(len(LEVELS), len(FAMILIES), figsize=(9.6, 10.6))
-        for i, k in enumerate(LEVELS):
+        fig, axes = plt.subplots(len(R1_SQ_VALUES), len(FAMILIES), figsize=(9.6, 10.6))
+        for i, r1_sq in enumerate(R1_SQ_VALUES):
+            kappa = relative_condition_number(r1_sq)
+            label = rf"$\kappa = \frac{{{kappa.numerator}}}{{{kappa.denominator}}}$"
             for j, (family, title) in enumerate(FAMILIES.items()):
                 ax = axes[i, j]
                 if i == 0:
                     ax.set_title(title, fontsize=13, pad=9)
-                if j == 2:
-                    ax.text(1.06, .5, rf"$\kappa = {k}$", transform=ax.transAxes,
+                if j == len(FAMILIES) - 1:
+                    ax.text(1.06, .5, label, transform=ax.transAxes,
                             ha="left", va="center", fontsize=12)
                 if j == 0:
                     ax.set_ylabel(symbol, fontsize=15)
-                draw(ax, metric, family, k)
+                draw(ax, metric, family, r1_sq)
         fig.legend(handles=handles, ncol=len(handles), loc="upper center", fontsize=12, columnspacing=1.6)
         fig.supxlabel("Outer iterations", fontsize=13, y=.008)
         fig.subplots_adjust(left=.091, right=.903, top=.907, bottom=.064,

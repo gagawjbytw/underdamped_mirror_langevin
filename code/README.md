@@ -4,6 +4,21 @@ Run `sh code/reproduce.sh` from the repository root to check the saved distances
 
 Use `sh code/reproduce.sh --rerun` to simulate all batches again in a temporary directory, including the independent two-dimensional repeat. Set `WORKERS` to limit concurrent processes. The rerun compares every distance to the saved values before replacing the figures. The coupled and product experiments use `flight.cpp` and `flights.cpp`, respectively. The latter implements scalar flights for `product_kernel.py`.
 
+## Coupled targets in two dimensions
+
+The slow coordinate has squared scale `r1_sq` equal to 16, 32, 64 or 128. The fast coordinate has scale 1. The relative curvature bounds in the paper give $M=13/8$ and $m=3/(8r_1^2)$, so the figures and the printed report use $\kappa=M/m=13r_1^2/3$.
+
+| $r_1^2$ | $\kappa$ | MLA steps |
+| ---: | ---: | ---: |
+| 16 | 208/3 | 160 |
+| 32 | 416/3 | 320 |
+| 64 | 832/3 | 640 |
+| 128 | 1664/3 | 1280 |
+
+The UMLA clock uses $r=r_1$ and the mesh width is $\delta=0.65/\sqrt{r_1}$. The saved CSV and batch JSON files use the original field name `kappa` for $r_1^2$. New simulations write `r1_sq`. The reader accepts both formats. Batch filenames, random seeds and repeat identifiers use the same integer scales throughout.
+
+Run `python3 -B code/intrinsic_report.py` from the repository root to redraw just these two figures from the saved curves.
+
 ## Distance estimates
 
 All eight figures use `estimator.py`. In each block, partition the samples and target into 256 equal-mass cells and minimize the average squared distance between matched centroids. Use one joint 32 by 8 partition in the two-dimensional coupled and logistic regression cases and one ordered 256-cell partition per scalar factor in the product cases. The scalar rank matching is the one-dimensional solution of the same assignment problem. The audit compares both solvers on a scalar test.

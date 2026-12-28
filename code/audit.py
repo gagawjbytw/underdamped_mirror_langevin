@@ -1,16 +1,17 @@
 """Check the coupled gradients, full-dimensional flights, and joint distances."""
 from concurrent.futures import ProcessPoolExecutor
+from fractions import Fraction
 from functools import partial
 import csv
 import os
 import sys
 import json
 import numpy as np
-from intrinsic import (NAMES, Coordinate, LEVELS, EPS, EPS_X, Mesh, umla_step,
+from intrinsic import (NAMES, Coordinate, R1_SQ_VALUES, EPS, EPS_X, Mesh, umla_step,
                        ETA, feature, reference, matching, simulate, REPS, METHODS,
-                       EPOCHS, WINDOW_WEIGHT, WINDOW)
+                       EPOCHS, WINDOW_WEIGHT, WINDOW, relative_condition_number)
 from estimator import scalar_matching, schedules, N, HISTORIES, CELLS
-from iteration_curves import CURVES, FAMILIES, ROOT, DATA
+from iteration_curves import CURVES, FAMILIES, ROOT, DATA, read_r1_sq
 
 
 def potentials(p, x):
@@ -30,9 +31,9 @@ def potentials(p, x):
 
 def geometry():
     for name in NAMES:
-        for k in (*LEVELS, 2048):
+        for r1_sq in (*R1_SQ_VALUES, 2048):
             for slow in [True, False]:
-                p = Coordinate(name, k, slow)
+                p = Coordinate(name, r1_sq, slow)
                 u = np.linspace(-3.85, 3.85, 39)
                 q = p.r * u
                 x = p.x(q)
@@ -66,7 +67,7 @@ def geometry():
                     rtol=1e-6,
                     atol=1e-7,
                 )
-                if slow and k in LEVELS and name in ("normal", "beta", "binary"):
+                if slow and r1_sq in R1_SQ_VALUES and name in ("normal", "beta", "binary"):
                     dx = float(p.x(0.0) - p.x(-0.9 * p.r))
                     assert 0.6 * dx > EPS_X[name]
     print(
@@ -79,12 +80,12 @@ def reverse():
     choice = np.random.default_rng(974326)
     total = 0
     for name in FAMILIES:
-        for k in (16,128):
-            ps = [Coordinate(name,k,b) for b in (True,False)]
+        for r1_sq in (16,128):
+            ps = [Coordinate(name,r1_sq,b) for b in (True,False)]
             for scale in (1., .75, .5):
-                mesh = Mesh(ps,.65*k**(-.25)*scale)
+                mesh = Mesh(ps,.65*r1_sq**(-.25)*scale)
                 n = 2048
-                q = rng.uniform(-3.,3.,(n,2))*[np.sqrt(k),1.]
+                q = rng.uniform(-3.,3.,(n,2))*[np.sqrt(r1_sq),1.]
                 v = rng.normal(size=(n,2))
                 t = rng.uniform(0.,3.,n)
                 u,v1,counts=mesh.move(q,v,t)
@@ -100,15 +101,15 @@ def reverse():
                 np.testing.assert_allclose(v1,ve,atol=1.e-8,rtol=0)
                 np.testing.assert_array_equal(c1+c2,counts+1)
                 total+=n
-            end,pieces=umla_step(mesh,q,rng,k,choice=choice)
+            end,pieces=umla_step(mesh,q,rng,r1_sq,choice=choice)
             assert np.isfinite(end).all() and np.all(pieces>0)
     print("PASS",total,"joint flights, energy, reversal and segment counts")
 
 
 def joint():
     for name in FAMILIES:
-        for k in LEVELS:
-            for a, b in zip(reference(name, k), reference(name, k, 131072)):
+        for r1_sq in R1_SQ_VALUES:
+            for a, b in zip(reference(name, r1_sq), reference(name, r1_sq, 131072)):
                 assert matching(a, b) < .002
                 assert np.cov(a.T)[0,1] > 0
                 # Reflection of one axis preserves both marginals by symmetry.
@@ -139,20 +140,23 @@ def crossing(mean, tol):
 
 
 def recorded():
+    for r1_sq in R1_SQ_VALUES:
+        m = Fraction(3, 8 * r1_sq)
+        assert relative_condition_number(r1_sq) == Fraction(13, 8) / m
     with CURVES.open() as f:
         rows = list(csv.DictReader(f))
     by = {}
     for row in rows:
-        key = row["metric"], row["target"], int(row["kappa"]), row["method"]
+        key = row["metric"], row["target"], read_r1_sq(row), row["method"]
         by.setdefault(key, []).append(row)
     assert len(by) == 48
     assert len(list((DATA / "batches").glob("*.json"))) == 96
     crossings = {}
-    for (metric, name, k, method), series in by.items():
-        assert name in FAMILIES and k in LEVELS and method in METHODS
+    for (metric, name, r1_sq, method), series in by.items():
+        assert name in FAMILIES and r1_sq in R1_SQ_VALUES and method in METHODS
         assert metric in ("intrinsic", "euclidean")
         tol = EPS if metric == "intrinsic" else EPS_X[name]
-        n = 10*k if method == "MLA" else EPOCHS
+        n = 10*r1_sq if method == "MLA" else EPOCHS
         assert [int(r["iteration"]) for r in series] == list(range(n+1))
         errors = np.array([[float(r[f"batch_{b}"]) for b in range(1, 5)] for r in series])
         assert np.isfinite(errors).all() and np.all(errors > 0)
@@ -161,29 +165,30 @@ def recorded():
             [errors.mean(axis=1), errors.min(axis=1), errors.max(axis=1)]), rtol=1e-12)
         field = 0 if metric == "intrinsic" else 1
         for b in range(4):
-            raw = DATA / "batches" / f"{name}-{k}-{method}-{b}.json"
+            raw = DATA / "batches" / f"{name}-{r1_sq}-{method}-{b}.json"
             batch = json.loads(raw.read_text())
-            assert (batch["target"], batch["kappa"], batch["method"], batch["rep"]) == (name, k, method, b)
+            assert read_r1_sq(batch) == r1_sq
+            assert (batch["target"], batch["method"], batch["rep"]) == (name, method, b)
             a = np.asarray(batch["distances"])
             assert a.shape == (n+1, 2)
             np.testing.assert_allclose(errors[:, b], a[:, field],
                                        rtol=1e-9, atol=1e-10)
         if method == "UMLA":
-            other = by[metric, name, k, "MLA"][0]
+            other = by[metric, name, r1_sq, "MLA"][0]
             start = [float(other[f"batch_{b}"]) for b in range(1, 5)]
             np.testing.assert_allclose(errors[0], start, atol=5e-11)
         if name == "normal" and metric == "intrinsic":
-            other = by["euclidean", name, k, method]
+            other = by["euclidean", name, r1_sq, method]
             np.testing.assert_allclose(stats[:, 0], [float(r["mean"]) for r in other])
-        crossings[metric, name, k, method] = crossing(stats[:, 0], tol)
+        crossings[metric, name, r1_sq, method] = crossing(stats[:, 0], tol)
     print("Coupled targets (MLA / UMLA)")
-    for k in LEVELS:
+    for r1_sq in R1_SQ_VALUES:
         for metric in ("intrinsic", "euclidean"):
             counts = []
             for name, title in FAMILIES.items():
-                a, b = (crossings[metric, name, k, method] for method in METHODS)
+                a, b = (crossings[metric, name, r1_sq, method] for method in METHODS)
                 counts.append(f"{title} {a} / {b}")
-            print(k, metric, *counts)
+            print(f"r1^2={r1_sq} kappa={relative_condition_number(r1_sq)}", metric, *counts)
     if not (ROOT / "main.tex").is_file():
         print("PASS coupled runs, 96 raw batches, all iterations and paired starts")
         return crossings
@@ -195,18 +200,19 @@ def recorded():
         assert path.is_file() and str(path.relative_to(ROOT)) in section
     table = section.split(r"\label{tab:cross}")[1].split(r"\end{tabular}")[0]
     entries = [row.split("&") for row in table.splitlines() if row and row[0].isdigit()]
-    assert len(entries) == len(LEVELS)
-    for k, row in zip(LEVELS, entries):
-        assert int(row[0]) == k and len(row) == 7
-        for cell, (metric, name) in zip(row[1:], [(m, f) for m in metrics for f in FAMILIES]):
-            counts = [crossings[metric, name, k, method] for method in METHODS]
+    assert len(entries) == len(R1_SQ_VALUES)
+    for r1_sq, row in zip(R1_SQ_VALUES, entries):
+        assert int(row[0]) == r1_sq and len(row) == 2 + len(metrics) * len(FAMILIES)
+        assert Fraction(row[1].strip(" $")) == relative_condition_number(r1_sq)
+        for cell, (metric, name) in zip(row[2:], [(m, f) for m in metrics for f in FAMILIES]):
+            counts = [crossings[metric, name, r1_sq, method] for method in METHODS]
             assert [int(v) for v in cell.strip().rstrip("\\").split("/")] == counts
             assert counts[1] in (2, 3)
     assert WINDOW_WEIGHT == 7/8 and WINDOW == (1.5, 2.1)
     for metric, step, names, digits in (("intrinsic", 3, FAMILIES, 3),
                                         ("euclidean", 2, ("beta", "binary"), 4)):
         for name in names:
-            val = float(by[metric, name, 128, "UMLA"][step]["mean"])
+            val = float(by[metric, name, max(R1_SQ_VALUES), "UMLA"][step]["mean"])
             assert f"{val:.{digits}f}" in section
     print("PASS 24 panels, 48 curves, 96 raw batches, all iterations, paired starts and table entries")
     return crossings
@@ -214,7 +220,7 @@ def recorded():
 
 def validation(crossings, rerun=False):
     """Compare every crossing with an independent four-batch replicate."""
-    keys = [(name, k, "UMLA") for k in reversed(LEVELS) for name in FAMILIES]
+    keys = [(name, r1_sq, "UMLA") for r1_sq in reversed(R1_SQ_VALUES) for name in FAMILIES]
     jobs = [(*key, b) for key in keys for b in range(REPS)]
     saved = DATA/"repeat.npz"
     if rerun:

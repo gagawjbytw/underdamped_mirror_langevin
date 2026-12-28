@@ -1,5 +1,6 @@
 """Full-dimensional kinetic mirror flights and full-gradient MLA for coupled targets."""
 
+from fractions import Fraction
 import numpy as np
 from estimator import (N, REPS, H, WINDOW, WINDOW_WEIGHT, HISTORIES,
                        centres, matching, schedules, mean_cost)
@@ -25,12 +26,17 @@ def inverse_arc(u):
 
 ETA = 0.2
 NAMES = ("normal", "gamma", "beta", "orthant", "binary")
-LEVELS = (16, 32, 64, 128)
+R1_SQ_VALUES = (16, 32, 64, 128)
 METHODS = ("MLA", "UMLA")
 ALPHA = 0.8
 EPS = 0.50
 EPS_X = {"normal": 0.50, "beta": 0.03, "binary": 0.012}
 EPOCHS = 12
+
+
+def relative_condition_number(r1_sq):
+    """M/m for the coupled targets with M = 13/8 and m = 3/(8 r_1^2)."""
+    return Fraction(13 * r1_sq, 3)
 
 
 def entropy(x):
@@ -40,13 +46,13 @@ def entropy(x):
 class Coordinate:
     """One coordinate. z is the affine normalization y / C of the MLA variable."""
 
-    def __init__(self, name, k, slow):
+    def __init__(self, name, r1_sq, slow):
         self.name = name
-        self.r = np.sqrt(k) if slow else 1.0
+        self.r = np.sqrt(r1_sq) if slow else 1.0
         self.l = 1 / self.r**2
-        self.B = 2.0 * k if name in ("gamma", "beta") else 32.0 * k if name == "binary" else 1.0
+        self.B = 2.0 * r1_sq if name in ("gamma", "beta") else 32.0 * r1_sq if name == "binary" else 1.0
         self.b = np.sqrt(self.B)
-        self.a = 3.0 if slow else 2.0 * k + 1
+        self.a = 3.0 if slow else 2.0 * r1_sq + 1
         self.C = self.B
         self.L = self.b / self.r
         self.center = 2 * np.sqrt(32.0)
@@ -220,10 +226,10 @@ class Mesh:
         return q,v,cnt
 
 
-def umla_step(mesh, q, rng, k, h=H, *, choice=None, tau=None):
+def umla_step(mesh, q, rng, r_squared, h=H, *, choice=None, tau=None):
     """One unadjusted UMLA trajectory with a shared time for both coordinates."""
     n=len(q)
-    r=np.sqrt(k)
+    r=np.sqrt(r_squared)
     ticks=int(np.ceil(3*r/h))
     if tau is not None:
         lengths=np.full(n, int(np.ceil(tau/h)), dtype=int)
@@ -274,9 +280,9 @@ SLOW, FAST = 32, 8
 
 
 @lru_cache(maxsize=16)
-def reference(name, k, n=65536, strips=SLOW, groups=FAST):
+def reference(name, r1_sq, n=65536, strips=SLOW, groups=FAST):
     # Integrate on the two baseline quantile axes. The slow marginal is exact.
-    ps = [Coordinate(name, k, slow) for slow in (True, False)]
+    ps = [Coordinate(name, r1_sq, slow) for slow in (True, False)]
     t = (np.arange(n)+.5)/n
     q = [p.quantile(t) for p in ps]
     x = [p.x(v) for p, v in zip(ps, q)]
@@ -300,19 +306,19 @@ def reference(name, k, n=65536, strips=SLOW, groups=FAST):
 
 
 def simulate(job, strips=SLOW, groups=FAST, segment_means=None, *, seed_offset=0, histories=HISTORIES):
-    name, k, method, rep = job
-    seed = 8200000 + 10000*NAMES.index(name) + 10*k + rep + seed_offset
+    name, r1_sq, method, rep = job
+    seed = 8200000 + 10000*NAMES.index(name) + 10*r1_sq + rep + seed_offset
     if name not in EPS_X or method not in METHODS:
         raise ValueError("Use a model and method from the two comparison figures")
-    ps = [Coordinate(name, k, slow) for slow in (True, False)]
-    refs = reference(name, k, strips=strips, groups=groups)
+    ps = [Coordinate(name, r1_sq, slow) for slow in (True, False)]
+    refs = reference(name, r1_sq, strips=strips, groups=groups)
     streams = [np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(3)]
     q = [p.r*r.uniform(-1.6, -1, size=N) for p, r in zip(ps, streams)]
     x = [p.x(v) for p, v in zip(ps, q)]
     if method == "UMLA":
-        mesh = Mesh(ps, .65*k**(-.25))
+        mesh = Mesh(ps, .65*r1_sq**(-.25))
         states = [np.column_stack(q)] * histories
-        clocks = schedules(seed + 40_000_000, np.sqrt(k), EPOCHS, histories)
+        clocks = schedules(seed + 40_000_000, np.sqrt(r1_sq), EPOCHS, histories)
     def score(z, ref):
         return matching(centres(z, strips, groups), ref)
     def distances(z, positions):
@@ -324,7 +330,7 @@ def simulate(job, strips=SLOW, groups=FAST, segment_means=None, *, seed_offset=0
         for times in clocks:
             values = []
             for i, tau in enumerate(times):
-                z, counts = umla_step(mesh, states[i], streams[0], k, tau=tau)
+                z, counts = umla_step(mesh, states[i], streams[0], r1_sq, tau=tau)
                 if segment_means is not None:
                     segment_means.append(float(counts.mean()))
                 states[i] = z
@@ -332,7 +338,7 @@ def simulate(job, strips=SLOW, groups=FAST, segment_means=None, *, seed_offset=0
                 values.append(distances(z, positions))
             out.append(np.sqrt(mean_cost(np.asarray(values).T)))
     else:
-        for j in range(10*k):
+        for j in range(10*r1_sq):
             old = [feature(p, v)[0] for p, v in zip(ps, x)]
             x = [mla_step(ps[i], x[i], streams[i], old[1-i]) for i in range(2)]
             q = [p.q(v) for p, v in zip(ps, x)]
