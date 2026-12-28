@@ -10,7 +10,7 @@ export PYTHONDONTWRITEBYTECODE=1 MPLCONFIGDIR="$tmp/matplotlib"
 export OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
 mkdir -p "$tmp/code/data"
 if [ -f main.tex ]; then cp main.tex "$tmp/"; fi
-cp code/*.py code/flight.cpp code/flights.cpp "$tmp/code/"
+cp code/*.py code/flight.cpp code/flights.cpp code/flight_nd.cpp "$tmp/code/"
 cp code/data/repeat.npz code/data/wdbc.data "$tmp/code/data/"
 case "${1:-}" in
     --rerun)
