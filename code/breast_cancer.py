@@ -9,7 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from scipy.optimize import minimize
+from scipy.optimize import linear_sum_assignment, minimize
+from scipy.spatial.distance import cdist
 from scipy.special import expit
 from intrinsic import arc, inverse_arc
 from estimator import REPS
@@ -33,6 +34,7 @@ REFERENCE_CHAINS = 24
 REFERENCE_WARMUP = 500
 REFERENCE_DRAWS = 1500
 REFERENCE_RESAMPLES = 64
+JOINT_RESAMPLES = 20
 
 
 def matmul(left, right):
@@ -343,6 +345,25 @@ class ProjectedDistance:
                          for samples, target in zip((q, x), self.target)])
 
 
+def joint_reference_diagnostic(reference, count):
+    """Empirical joint W2 between two reference resamples of equal size."""
+    rng = np.random.default_rng(901)
+    ranges = []
+    for samples in reference:
+        half = samples.shape[0] // 2
+        first = samples[:half].reshape(-1, DIM)
+        second = samples[half:].reshape(-1, DIM)
+        costs = []
+        for _ in range(JOINT_RESAMPLES):
+            a = first[rng.integers(len(first), size=count)]
+            b = second[rng.integers(len(second), size=count)]
+            cost = cdist(a, b, "sqeuclidean")
+            i, j = linear_sum_assignment(cost)
+            costs.append(np.sqrt(cost[i, j].mean()))
+        ranges.append(np.quantile(costs, [.1, .5, .9]))
+    return np.asarray(ranges)
+
+
 def save_results(path, **data):
     temporary = path.with_suffix(".tmp.npz")
     np.savez_compressed(temporary, **data)
@@ -409,6 +430,9 @@ def run(pilot=False):
         model, REFERENCE_DRAWS, REFERENCE_WARMUP, REFERENCE_CHAINS)
     evaluate = ProjectedDistance((qref, xref), samples, batches)
     print("Reference resample 10/50/90 percentiles", evaluate.floor, flush=True)
+    joint_reference = joint_reference_diagnostic((qref, xref), samples)
+    print("Joint empirical reference distances (10/50/90 percentiles)",
+          joint_reference, flush=True)
     reference_energy = np.quantile(
         model.chart_potential(qref.reshape(-1, DIM)[::32]), [.1, .5, .9])
 
@@ -433,7 +457,7 @@ def run(pilot=False):
                      floor=evaluate.floor, samples=samples, alpha=ALPHA, r=R, h=H,
                      width=GRID_WIDTH, mode=model.mode, centre=model.centre, scales=model.scales,
                      reference_rhat=rhat, reference_acceptance=acceptance, reference_step=stepsize,
-                     reference_energy=reference_energy,
+                     reference_energy=reference_energy, joint_reference=joint_reference,
                      initial_energy=np.stack([r[4] for r in results]),
                      pieces=np.stack([r[2] for r in results], axis=1),
                      energy_errors=np.stack([r[3] for r in results], axis=1))
@@ -456,6 +480,8 @@ def plot(out):
         assert saved["alpha"] == ALPHA and saved["r"] == R and saved["h"] == H
         assert saved["width"] == GRID_WIDTH
         assert saved["reference_rhat"].max() < 1.05 and saved["reference_acceptance"] > .5
+        joint_reference = saved["joint_reference"]
+        assert joint_reference.shape == (2, 3) and np.isfinite(joint_reference).all()
         assert saved["energy_errors"].max() < 1e-6
         for method, values in curves.items():
             steps = MLA_STEPS if method == "MLA" else UMLA_STEPS
@@ -465,7 +491,10 @@ def plot(out):
 
     paper = ROOT / "main.tex"
     if paper.is_file():
-        table = paper.read_text().split(r"\label{tab:breast-cancer}")[1].split(r"\end{tabular}")[0]
+        section = paper.read_text().split(r"\label{sec:exp-breast-cancer}")[1].split(r"\section{Conclusion}")[0]
+        assert f"${joint_reference[0, 1]:.2f}$" in section
+        assert f"${joint_reference[1, 1]:.3f}$" in section
+        table = section.split(r"\label{tab:breast-cancer}")[1].split(r"\end{tabular}")[0]
         for j, tag in enumerate((r"$\widehat P_G$", r"$\widehat P_{I_d}$")):
             a, b = [cross(curves[method][:, :, j].mean(axis=1), tolerance[j])
                     for method in ("MLA", "UMLA")]
